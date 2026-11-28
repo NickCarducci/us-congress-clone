@@ -143,18 +143,32 @@ jobs:
           remote_host: ${{ secrets.SCYTALE_HOST }}
           remote_user: ubuntu
           remote_key: ${{ secrets.SCYTALE_SSH_KEY }}
+      - name: Install historical date enrichment
+        if: matrix.kind == 'text' && matrix.congress < 108 && steps.scrape.outcome == 'success'
+        uses: burnett01/rsync-deployments@7.0.1
+        with:
+          switches: -avz -4
+          path: scripts/historical_bill_dates.py
+          remote_path: /home/ubuntu/historical_bill_dates.py
+          remote_host: ${{ secrets.SCYTALE_HOST }}
+          remote_user: ubuntu
+          remote_key: ${{ secrets.SCYTALE_SSH_KEY }}
       - name: Prepare the searchable catalog after metadata sync
         if: (matrix.kind == 'status' || matrix.congress < 108) && steps.scrape.outcome == 'success'
         uses: appleboy/ssh-action@v1
         env:
           ARCHIVE_CONGRESS: ${{ matrix.congress }}
+          CONGRESS_API_KEY: ${{ secrets.CONGRESS_API_KEY }}
         with:
           host: ${{ secrets.SCYTALE_HOST }}
           username: ubuntu
           key: ${{ secrets.SCYTALE_SSH_KEY }}
-          envs: ARCHIVE_CONGRESS
+          envs: ARCHIVE_CONGRESS,CONGRESS_API_KEY
           script: |
             set -eu
+            if [ "$ARCHIVE_CONGRESS" -lt 108 ]; then
+              python3 /home/ubuntu/historical_bill_dates.py "$ARCHIVE_CONGRESS"
+            fi
             node /home/ubuntu/microservice/Consumers/POP-U-LIST/node/prepareBillCatalog.cjs /home/ubuntu/us-congress-data "$ARCHIVE_CONGRESS"
             flock -w 7200 /home/ubuntu/state-bills-data/legislative-mongo-index.lock node /home/ubuntu/microservice/Consumers/POP-U-LIST/node/scripts/publish-legislative-index.cjs ingest-index "us:$ARCHIVE_CONGRESS"
       - name: Finalize completed archive

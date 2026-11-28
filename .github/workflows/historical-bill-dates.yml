@@ -1,0 +1,42 @@
+name: Historical Bill Dates
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 4 2 * *'
+
+concurrency:
+  group: historical-bill-dates
+  cancel-in-progress: false
+
+jobs:
+  enrich:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install date enrichment script
+        uses: burnett01/rsync-deployments@7.0.1
+        with:
+          switches: -avz -4
+          path: scripts/historical_bill_dates.py
+          remote_path: /home/ubuntu/historical_bill_dates.py
+          remote_host: ${{ secrets.SCYTALE_HOST }}
+          remote_user: ubuntu
+          remote_key: ${{ secrets.SCYTALE_SSH_KEY }}
+      - name: Enrich historical records and publish changed indexes
+        uses: appleboy/ssh-action@v1
+        env:
+          CONGRESS_API_KEY: ${{ secrets.CONGRESS_API_KEY }}
+        with:
+          host: ${{ secrets.SCYTALE_HOST }}
+          username: ubuntu
+          key: ${{ secrets.SCYTALE_SSH_KEY }}
+          envs: CONGRESS_API_KEY
+          command_timeout: 170m
+          script: |
+            set -eu
+            for congress in 103 104 105 106 107; do
+              python3 /home/ubuntu/historical_bill_dates.py "$congress"
+              node /home/ubuntu/microservice/Consumers/POP-U-LIST/node/prepareBillCatalog.cjs /home/ubuntu/us-congress-data "$congress"
+              flock -w 7200 /home/ubuntu/state-bills-data/legislative-mongo-index.lock node /home/ubuntu/microservice/Consumers/POP-U-LIST/node/scripts/publish-legislative-index.cjs ingest-index "us:$congress"
