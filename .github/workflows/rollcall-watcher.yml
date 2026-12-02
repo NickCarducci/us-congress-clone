@@ -19,6 +19,13 @@ concurrency:
 env:
   # 119th Congress = 2025-2026. Bump this at the start of each new Congress (odd years).
   CURRENT_CONGRESS: 119
+  # Members' vote histories reach back to this Congress (the bill feed's
+  # earliest). Past Congresses are scraped a few per run, newest first, until
+  # all are compacted; after that a run only redoes the current one.
+  VOTE_HISTORY_FROM: 103
+  VOTE_HISTORY_PER_RUN: 2
+  # The newest votes kept in each member's history file.
+  MEMBER_VOTES_KEEP: 500
 
 jobs:
   watch:
@@ -83,10 +90,15 @@ jobs:
           set -euo pipefail
           curl -sSL -o /tmp/legislators-current.yaml \
             https://raw.githubusercontent.com/unitedstates/congress-legislators/main/legislators-current.yaml
+          # Former senators too: past Congresses' Senate votes name them by LIS ID.
+          curl -sSL -o /tmp/legislators-historical.yaml \
+            https://raw.githubusercontent.com/unitedstates/congress-legislators/main/legislators-historical.yaml
           python3 -c "
           import json, yaml
-          with open('/tmp/legislators-current.yaml') as f:
-              legislators = yaml.safe_load(f)
+          legislators = []
+          for name in ('historical', 'current'):
+              with open(f'/tmp/legislators-{name}.yaml') as f:
+                  legislators += yaml.safe_load(f)
           mapping = {}
           for person in legislators:
               ids = person.get('id', {})
@@ -98,6 +110,36 @@ jobs:
               json.dump(mapping, f)
           print(f'Mapped {len(mapping)} LIS IDs to bioguide IDs')
           "
+
+      # A member's votes from every Congress they served in, not only the
+      # current one (a member who left had none). Past Congresses never change:
+      # each is scraped once, reduced to member-votes/congress/<N>.json, and its
+      # raw roll calls dropped so the cache stays small.
+      - name: Backfill past Congresses' votes
+        run: |
+          set -euo pipefail
+          done_this_run=0
+          for congress in $(seq $((CURRENT_CONGRESS - 1)) -1 "$VOTE_HISTORY_FROM"); do
+            [ -f "congress-scraper/member-votes/congress/${congress}.json" ] && continue
+            [ "$done_this_run" -ge "$VOTE_HISTORY_PER_RUN" ] && break
+            ( cd congress-scraper && usc-run votes --congress="$congress" ) \
+              || { echo "::warning::Congress ${congress} votes scrape failed; retrying next run"; continue; }
+            python3 scripts/member_votes.py compact congress-scraper "$congress"
+            first_year=$((1789 + 2 * (congress - 1)))
+            rm -rf "congress-scraper/data/${congress}/votes"
+            find congress-scraper/cache -type d -path '*votes*' \( -name "$first_year" -o -name "$((first_year + 1))" \) \
+              -prune -exec rm -rf {} + 2>/dev/null || true
+            done_this_run=$((done_this_run + 1))
+          done
+          left=$(for c in $(seq "$VOTE_HISTORY_FROM" $((CURRENT_CONGRESS - 1))); do
+            [ -f "congress-scraper/member-votes/congress/${c}.json" ] || echo "$c"; done | wc -l)
+          echo "Backfilled ${done_this_run} Congresses; ${left} left"
+
+      - name: Build member vote histories
+        run: |
+          set -euo pipefail
+          python3 scripts/member_votes.py compact congress-scraper "$CURRENT_CONGRESS"
+          python3 scripts/member_votes.py members congress-scraper --keep "$MEMBER_VOTES_KEEP"
 
       # GET /api/representatives/:bioguideId (member profile: name, party, photo,
       # term history, office) used to call the live Congress.gov API on every
@@ -261,6 +303,7 @@ jobs:
           from pathlib import Path
           root = Path('congress-scraper')
           files = list((root / 'data' / os.environ['CURRENT_CONGRESS'] / 'votes').glob('**/data.json'))
+          files += list((root / 'member-votes' / 'congress').glob('*.json'))
           files += [root / 'legislators-profiles.json', root / 'legislators-lis-to-bioguide.json']
           digest = hashlib.sha256()
           for path in sorted(files):
