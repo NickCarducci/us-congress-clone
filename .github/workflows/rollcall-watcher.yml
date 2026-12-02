@@ -326,7 +326,7 @@ jobs:
 
       - name: Refresh the index pipeline
         env:
-          WEBHOOK_URL: https://vote.youinpolitics.com/api/internal/rollcall/index/congress/current/webhook
+          WEBHOOK_URL: https://vote.thumbprint.us/api/internal/rollcall/index/congress/current/webhook
           WEBHOOK_SECRET: ${{ secrets.ROLLCALL_WEBHOOK_SECRET }}
         run: |
           set -euo pipefail
