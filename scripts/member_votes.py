@@ -7,12 +7,16 @@ was never indexed. This reduces the scraper's roll calls to:
   member-votes/congress/<N>.json   one per Congress: its roll calls and who
                                    voted how (past Congresses never change,
                                    so their raw files can then be dropped)
-  member-votes/members/<ID>.json   one per member: their newest votes across
-                                   all compacted Congresses, in the record
-                                   shape the server's indexer returns
+  member-votes/members/<ID>.json   one per member: every vote across all
+                                   compacted Congresses, newest first, in the
+                                   record shape the server's indexer returns,
+                                   and their party in each Congress
+  member-votes/party-medians/<N>.json
+                                   per roll call, each party's yea and nay
+                                   counts and majority, by party in that Congress
 
     python3 member_votes.py compact <scraper-root> <congress>
-    python3 member_votes.py members <scraper-root> [--keep N]
+    python3 member_votes.py members <scraper-root> --legislators <yaml>...
 """
 import argparse
 import json
@@ -94,25 +98,105 @@ def compact(root, congress):
     return len(rollcalls), len(positions)
 
 
-def members(root, keep):
+def party_code(name):
+    """The server's party codes (analytics.js normalizePartyCode)."""
+    value = str(name or "").lower()
+    for part, code in (("democrat", "D"), ("republican", "R"), ("independent", "I"),
+                       ("libertarian", "L"), ("green", "G"), ("no party", "N"), ("nonpartisan", "N")):
+        if part in value:
+            return code
+    return "O" if value else None
+
+
+def parties_by_congress(legislators):
+    """{bioguide: {congress: party code}} from congress-legislators records:
+    the party of the member's last term overlapping each Congress (which runs
+    from January 3 of its first year to January 3 two years later)."""
+    parties = {}
+    for person in legislators:
+        bioguide = (person.get("id") or {}).get("bioguide")
+        if not bioguide:
+            continue
+        for term in person.get("terms") or []:
+            code = party_code(term.get("party"))
+            if not code:
+                continue
+            start, end = str(term["start"]), str(term["end"])
+            first = (int(start[:4]) - 1789) // 2 + 1
+            last = (int(end[:4]) - 1789) // 2 + 1 - (1 if end[5:] <= "01-03" else 0)
+            for congress in range(first, last + 1):
+                parties.setdefault(bioguide, {})[str(congress)] = code
+    return parties
+
+
+def position(vote):
+    """A real yea or nay; absences, Present and the like count for neither."""
+    value = str(vote or "").strip().lower()
+    if value in ("yea", "aye", "yes"):
+        return "yea"
+    if value in ("nay", "no"):
+        return "nay"
+    return None
+
+
+def _write_if_changed(path, body):
+    # Unchanged files keep their mtime, so the rsync to the server skips them.
+    if path.exists() and path.read_text() == body:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body)
+    return True
+
+
+def members(root, parties=None):
+    """Each member's file (every vote, newest first, and their party in each
+    Congress), and each Congress's party medians: per roll call, how many of
+    each party voted yea and nay, by the party members held in that Congress."""
     root = pathlib.Path(root)
+    parties = parties or {}
     votes = {}
     for path in sorted((root / "member-votes" / "congress").glob("*.json")):
         congress = json.loads(path.read_text())
+        number = str(congress["congress"])
+        medians = {}
         for bioguide, cast in congress["positions"].items():
-            votes.setdefault(bioguide, []).extend({**congress["rollcalls"][i], "vote": position} for i, position in cast)
-    out = root / "member-votes" / "members"
-    out.mkdir(parents=True, exist_ok=True)
+            votes.setdefault(bioguide, []).extend({**congress["rollcalls"][i], "vote": vote} for i, vote in cast)
+            party = parties.get(bioguide, {}).get(number)
+            if not party:
+                continue
+            tally = medians.setdefault(party, {"members": 0, "votes": 0, "rollCalls": {}})
+            tally["members"] += 1
+            for i, vote in cast:
+                side = position(vote)
+                if not side:
+                    continue
+                record = tally["rollCalls"].setdefault(congress["rollcalls"][i]["rollCallKey"], {"yea": 0, "nay": 0})
+                record[side] += 1
+                tally["votes"] += 1
+        for tally in medians.values():
+            for record in tally["rollCalls"].values():
+                record["majority"] = None if record["yea"] == record["nay"] else \
+                    ("yea" if record["yea"] > record["nay"] else "nay")
+            tally["rollCalls"] = {key: record for key, record in tally["rollCalls"].items() if record["majority"]}
+            tally["rollCallCount"] = len(tally["rollCalls"])
+        _write_if_changed(root / "member-votes" / "party-medians" / f"{number}.json",
+                          json.dumps({"congress": int(number), "parties": medians}, separators=(",", ":")))
     written = 0
     for bioguide, cast in votes.items():
         cast.sort(key=lambda vote: (vote["date"] or "", vote["rollCallKey"]), reverse=True)
-        body = json.dumps({"bioguideId": bioguide, "totalVotes": len(cast), "votes": cast[:keep]}, separators=(",", ":"))
-        path = out / f"{bioguide}.json"
-        # Unchanged files keep their mtime, so the rsync to the server skips them.
-        if not path.exists() or path.read_text() != body:
-            path.write_text(body)
-            written += 1
+        body = json.dumps({"bioguideId": bioguide, "totalVotes": len(cast),
+                           "parties": parties.get(bioguide, {}), "votes": cast}, separators=(",", ":"))
+        written += _write_if_changed(root / "member-votes" / "members" / f"{bioguide}.json", body)
     return len(votes), written
+
+
+def load_legislators(paths):
+    import yaml
+    legislators = []
+    for path in paths:
+        with open(path) as handle:
+            legislators += yaml.safe_load(handle)
+    return legislators
 
 
 def main():
@@ -123,13 +207,14 @@ def main():
     one.add_argument("congress", type=int)
     every = commands.add_parser("members")
     every.add_argument("root")
-    every.add_argument("--keep", type=int, default=500)
+    every.add_argument("--legislators", nargs="*", default=[],
+                       help="congress-legislators YAML files, for each member's party by Congress")
     args = parser.parse_args()
     if args.command == "compact":
         count, voting = compact(args.root, args.congress)
         print(f"Congress {args.congress}: {count} roll calls, {voting} members")
     else:
-        count, written = members(args.root, args.keep)
+        count, written = members(args.root, parties_by_congress(load_legislators(args.legislators)))
         print(f"{count} members' vote histories, {written} changed")
 
 

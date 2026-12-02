@@ -24,8 +24,6 @@ env:
   # all are compacted; after that a run only redoes the current one.
   VOTE_HISTORY_FROM: 103
   VOTE_HISTORY_PER_RUN: 2
-  # The newest votes kept in each member's history file.
-  MEMBER_VOTES_KEEP: 500
 
 jobs:
   watch:
@@ -139,7 +137,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/member_votes.py compact congress-scraper "$CURRENT_CONGRESS"
-          python3 scripts/member_votes.py members congress-scraper --keep "$MEMBER_VOTES_KEEP"
+          python3 scripts/member_votes.py members congress-scraper \
+            --legislators /tmp/legislators-historical.yaml /tmp/legislators-current.yaml
 
       # GET /api/representatives/:bioguideId (member profile: name, party, photo,
       # term history, office) used to call the live Congress.gov API on every
