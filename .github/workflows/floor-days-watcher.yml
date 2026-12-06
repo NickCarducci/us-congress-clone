@@ -1,14 +1,16 @@
 name: Floor Days Watcher
 
-# The day each floor bill comes up, as soon as each chamber's leadership
-# says it (scripts/floor_days.py): the House Majority Leader's weekly
-# schedule (posted before the week, a section per day) and the Senate
-# Democrats' "Schedule for <day>" posts (the evening before). The
-# Congressional Record (floor-schedule-watcher.yml) names the same days only
-# the morning after the session before.
+# The day each floor bill comes up, as soon as it's named
+# (scripts/floor_days.py): the House Majority Leader's weekly schedule
+# (posted before the week, a section per day); for the Senate, the Senate
+# Democrats' "Schedule for <day>" posts (the evening before) and the Senate
+# Press Gallery's live floor log (its unanimous-consent agreements, as they
+# happen), with senate.gov's own next convening time. The Congressional
+# Record (floor-schedule-watcher.yml) names the same days only the morning
+# after the session before.
 #
-# Two small pages, so this runs hourly, weekends included (the Leader posts
-# and revises the week ahead then), and syncs only
+# A few small pages, so this runs hourly, weekends included (the Leader
+# posts and revises the week ahead then), and syncs only
 # data/upcoming_floor_days/ to the server.
 
 on:

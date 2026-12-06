@@ -36,8 +36,32 @@ FEED = """
 <a href="https://www.democrats.senate.gov/2026/12/03/wrap-up-for-thursday-december-3-2026">Wrap Up</a>
 """
 
+# The Press Gallery's log (Dec 3, 2026), trimmed: what passed today, and the
+# agreements setting business for later days.
+PRESS = """
+<p>Thursday, December 3, 2026</p>
+<p>7:49 p.m. The Senate stands adjourned until 3:00 p.m. on Monday, December 7, 2026.</p>
+<p>Passed S.388 &ndash; Promoting Resilient Buildings Act.</p>
+<p>6:49 p.m. Senator Britt got unanimous consent that the cloture motion with respect to S.Res. 979, En bloc nominations, ripen immediately, if cloture is invoked, all post-cloture time be expired and the Senate vote on the adoption of the resolution at 5:30 p.m. on Monday, December 7th, and that Senator Merkley or his designee to make a motion to proceed to S.J.Res. 221, A joint resolution, no earlier than Tuesday, December 8th.</p>
+<p>2:15 p.m. Senator Thune asked that the Senate vote on passage of S. 12 on Wednesday, December 2nd.</p>
+"""
+
+CONVENE = """<CongressSessionDayConvenings>
+<SessionDay><NextConveneDate>2026-12-03T10:00:00-05:00</NextConveneDate></SessionDay>
+<SessionDay><NextConveneDate>2026-12-07T15:00:00-05:00</NextConveneDate></SessionDay>
+</CongressSessionDayConvenings>"""
+
 
 class FloorDaysTest(unittest.TestCase):
+    def test_press_log_takes_only_bills_set_on_a_day_ahead(self):
+        items = module.parse_press_log(module.plain_lines(PRESS), datetime.date(2026, 12, 6))
+        self.assertEqual([(i["bill_id"], i["scheduled_for"]) for i in items], [("sres979-119", "2026-12-07")],
+                         "not what passed, not 'no earlier than', not a day past")
+
+    def test_next_convenings_still_ahead(self):
+        now = datetime.datetime(2026, 12, 6, tzinfo=datetime.timezone.utc)
+        self.assertEqual(module.next_convenings(CONVENE, now), {"2026-12-07": "2026-12-07T15:00:00-05:00"})
+
     def test_leader_names_only_single_days_of_the_current_week(self):
         items = module.parse_leader(module.plain_lines(LEADER), datetime.date(2026, 12, 6))
         self.assertEqual([i["bill_id"] for i in items], ["hr8225-119"])

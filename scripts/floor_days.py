@@ -12,9 +12,15 @@ morning after the session before it. Two sources say it sooner:
     (democrats.senate.gov/floor), published the evening before: "The Senate
     stands adjourned until 3:00pm on Monday, December 7, 2026", then the
     business it takes up.
+  Senate, a second source: the Senate Press Gallery's live floor log
+    (dailypress.senate.gov, nonpartisan Senate staff), whose unanimous-consent
+    agreements set business for a day ("... vote on the adoption of the
+    resolution at 5:30 p.m. on Monday, December 7th"). Only "on <day>": "no
+    earlier than <day>" names no day. And senate.gov's floor schedule XML,
+    the Senate's own next convening time, for the Senate items' meets_at.
 
 Each writes data/upcoming_floor_days/<source>.json in the floor programs'
-item shape (floor_program.py), so the server reads both alike:
+item shape (floor_program.py), so the server reads them all alike:
 
     {"source": "https://...", "fetched": "2026-12-06T12:00:00Z",
      "items": [{"bill_id": "hr8225-119", "chamber": "house",
@@ -40,6 +46,8 @@ from floor_program import EASTERN_OFFSETS, MONTHS, bill_ids, congress_for, sente
 
 LEADER_URL = "https://www.majorityleader.gov/schedule/weekly-schedule.htm"
 SENATE_FEED_URL = "https://www.democrats.senate.gov/floor/feed"
+PRESS_URL = "https://www.dailypress.senate.gov/"
+CONVENE_URL = "https://www.senate.gov/legislative/schedule/floor_schedule.xml"
 USER_AGENT = "Mozilla/5.0 (compatible; floor-days/1.0)"
 
 WEEKDAYS = "MONDAY|TUESDAY|WEDNESDAY|THURSDAY|FRIDAY|SATURDAY|SUNDAY"
@@ -155,6 +163,41 @@ def parse_senate_schedule(lines):
             for bill in bill_ids(business, congress_for(day))]
 
 
+def parse_press_log(lines, today):
+    """The Press Gallery's log: bills a unanimous-consent agreement sets "on <day>"."""
+    items, seen = [], set()
+    for line in lines:
+        for clause in re.split(r",? and that |; ", line):
+            m = re.search(r"\bon (?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\w+) (\d{1,2})(?:st|nd|rd|th)?\b", clause)
+            if not m or re.search(r"(no earlier|not before|not earlier) than", clause, re.I):
+                continue
+            month = MONTHS.get(m.group(1).lower())
+            day = month and nearest_day(month, int(m.group(2)), today)
+            if not day or day < today:
+                continue
+            for bill in bill_ids(clause, congress_for(day)):
+                if bill in seen:
+                    continue
+                seen.add(bill)
+                items.append({"bill_id": bill, "chamber": "senate", "scheduled_for": day.isoformat(),
+                              "meets_at": None, "consideration": "program",
+                              "description": re.sub(r"^\d{1,2}:\d{2} [ap]\.m\. ", "", clause.strip())[:300]})
+    return items
+
+
+def next_convenings(xml, now):
+    """senate.gov's floor schedule: each next convening still ahead, by day."""
+    convenings = {}
+    for stamp in re.findall(r"<NextConveneDate>([^<]+)</NextConveneDate>", xml):
+        try:
+            at = datetime.datetime.fromisoformat(stamp)
+        except ValueError:
+            continue
+        if at >= now:
+            convenings[at.date().isoformat()] = stamp
+    return convenings
+
+
 def senate_schedule_links(feed_page, today):
     """Schedule posts for today or later, from the floor feed's links."""
     links = {}
@@ -191,12 +234,29 @@ def run(data_dir):
         print(f"::warning::House Leader schedule unavailable: {error}", file=sys.stderr)
         failed = True
     try:
+        convenings = next_convenings(fetch(CONVENE_URL), datetime.datetime.now(datetime.timezone.utc))
+    except Exception as error:
+        print(f"::warning::Senate convening times unavailable: {error}", file=sys.stderr)
+        convenings = {}
+
+    def convening(items):
+        # The Senate's own convening time for the day, where a post didn't say.
+        for item in items:
+            item["meets_at"] = item["meets_at"] or convenings.get(item["scheduled_for"])
+        return items
+
+    try:
         items = []
         for url in senate_schedule_links(fetch(SENATE_FEED_URL), today)[:3]:
             items += parse_senate_schedule(plain_lines(fetch(url)))
-        write(data_dir, "senate-schedule", SENATE_FEED_URL, items)
+        write(data_dir, "senate-schedule", SENATE_FEED_URL, convening(items))
     except Exception as error:
         print(f"::warning::Senate schedule unavailable: {error}", file=sys.stderr)
+        failed = True
+    try:
+        write(data_dir, "senate-press", PRESS_URL, convening(parse_press_log(plain_lines(fetch(PRESS_URL)), today)))
+    except Exception as error:
+        print(f"::warning::Senate Press Gallery log unavailable: {error}", file=sys.stderr)
         failed = True
     return not failed
 
