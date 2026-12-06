@@ -9,13 +9,16 @@ name: Floor Days Watcher
 # Record (floor-schedule-watcher.yml) names the same days only the morning
 # after the session before.
 #
-# A few small pages, so this runs hourly, weekends included (the Leader
-# posts and revises the week ahead then), and syncs only
+# Runs when the sources change: hourly 6 p.m. to midnight Eastern, when the
+# Senate adjourns and posts its next day (the wrap-up, the schedule post),
+# and at noon for the Leader's revisions to the week. Every day, weekends
+# included (the Leader posts the week ahead then). Syncs only
 # data/upcoming_floor_days/ to the server.
 
 on:
   schedule:
-    - cron: "17 * * * *"
+    # UTC: 6 p.m.-midnight and noon Eastern (an hour later in daylight time).
+    - cron: "17 23,0-5,17 * * *"
   workflow_dispatch:
 
 concurrency:
