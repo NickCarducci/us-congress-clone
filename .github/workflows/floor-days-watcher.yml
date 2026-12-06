@@ -1,0 +1,51 @@
+name: Floor Days Watcher
+
+# The day each floor bill comes up, as soon as each chamber's leadership
+# says it (scripts/floor_days.py): the House Majority Leader's weekly
+# schedule (posted before the week, a section per day) and the Senate
+# Democrats' "Schedule for <day>" posts (the evening before). The
+# Congressional Record (floor-schedule-watcher.yml) names the same days only
+# the morning after the session before.
+#
+# Two small pages, so this runs hourly, weekends included (the Leader posts
+# and revises the week ahead then), and syncs only
+# data/upcoming_floor_days/ to the server.
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: floor-days-watcher
+  cancel-in-progress: true
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Floor days (House Leader, Senate schedule)
+        run: |
+          python3 -m unittest scripts/test_floor_days.py
+          mkdir -p sync/data
+          python3 scripts/floor_days.py sync/data
+          find sync -type f | sort
+
+      - name: Sync to server
+        if: hashFiles('sync/data/upcoming_floor_days/*.json') != ''
+        uses: burnett01/rsync-deployments@7.0.1
+        with:
+          switches: -avz -4
+          path: sync/data/
+          remote_path: /home/ubuntu/us-congress-data/data/
+          remote_host: ${{ secrets.SCYTALE_HOST }}
+          remote_user: ubuntu
+          remote_key: ${{ secrets.SCYTALE_SSH_KEY }}
