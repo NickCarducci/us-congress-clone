@@ -2,8 +2,9 @@
 are served from the cache, while new requests keep the scraper's throttle.
 Also tolerates a legislature listing a session the scraper doesn't know yet
 (see _check_session_list_tolerant), fetches stateful pages fresh
-(_request_fresh_when_stateful), and accepts action types Open States uses
-before releasing them (below).
+(_request_fresh_when_stateful), accepts action types Open States uses
+before releasing them (below), and in some states skips a bill whose pages
+time out instead of ending the pass (skip_bill_on_network_error.py).
 
 Open States reads its page cache only in --fastmode, which also turns off
 throttling. scrapelib checks the cache before throttling, so allowing cache
@@ -16,12 +17,16 @@ import sys
 
 from openstates.scrape import base
 
+import skip_bill_on_network_error
+
 _init = base.Scraper.__init__
+_state = sys.argv[1] if len(sys.argv) > 1 else ""
 
 
 def _resumable_init(self, *args, **kwargs):
     _init(self, *args, **kwargs)
     self.cache_write_only = False   # read pages cached by earlier runs; rpm unchanged
+    skip_bill_on_network_error.install(self, _state)  # one timed-out bill doesn't end the pass
 
 
 base.Scraper.__init__ = _resumable_init
