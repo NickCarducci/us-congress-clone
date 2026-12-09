@@ -4,7 +4,8 @@
 # proper bill data, or the scrape is stopped and fails. At DEADLINE seconds the
 # scrape stops itself and syncs what it has (partial) and exits 124, so a pass
 # cut off by the job's time limit still lands and the next pass resumes from
-# the cached pages. A scrape that crashes syncs what it got the same way.
+# the cached pages. A scrape that crashes syncs what it got the same way
+# (the workflow decides whether a crash was a site outage: outage_crash.py).
 #
 #   checkpointed_scrape.sh <state> <label> <out dir> <session> <container> -- <docker run …>
 #

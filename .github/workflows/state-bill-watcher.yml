@@ -213,9 +213,25 @@ jobs:
           clone/scripts/checkpointed_scrape.sh "$STATE" "$LABEL" "out/$STATE" "${SESSION#session=}" "$name" -- "$@" || code=$?
           echo "code=$code" >> "$GITHUB_OUTPUT"
           # Cut off at the time limit is a normal outcome for a big state: its
-          # bills are synced and the next pass resumes. Only a failed check (3)
-          # or a crashed scraper turns the job red.
-          [ "$code" = 124 ] && exit 0
+          # bills are synced and the next pass resumes. So is a crash caused by
+          # the state's site (a timeout, dropped connection, DNS failure, 429 or
+          # 5xx; scripts/outage_crash.py): it warns instead of failing, unless
+          # it is the third such pass in a row (counted in the resume cache, so
+          # a finished or cut-off pass resets it). A failed check (3), any other
+          # crash, and CA (no resume cache to count in) still turn the job red.
+          streak_file=cache/.outage-streak
+          if [ "$code" = 0 ] || [ "$code" = 124 ]; then rm -f "$streak_file"; exit 0; fi
+          if [ "$code" != 3 ] && [ "$STATE" != ca ] && outage=$(python3 clone/scripts/outage_crash.py scrape.log); then
+            streak=$(( $(cat "$streak_file" 2>/dev/null || echo 0) + 1 ))
+            echo "$streak" > "$streak_file"
+            echo "outage=$outage" >> "$GITHUB_OUTPUT"
+            echo "streak=$streak" >> "$GITHUB_OUTPUT"
+            if [ "$streak" -lt 3 ]; then
+              echo "::warning::$STATE $CHAMBER: site outage ($outage); synced what it got and the next pass resumes ($streak in a row)"
+              exit 0
+            fi
+            echo "::error::$STATE $CHAMBER: site outage ($outage), $streak passes in a row"
+          fi
           exit $code
 
       # Its own step, so a scrape cut off or failed still reports what it got.
@@ -230,7 +246,9 @@ jobs:
             0) how="finished" ;;
             124) how="cut off at the time limit (synced so far; the next pass resumes)" ;;
             3) how="stopped: what was scraped isn't proper bill data" ;;
-            *) how="${{ steps.scrape.outcome }}" ;;
+            *) outage="${{ steps.scrape.outputs.outage }}"
+               how="${outage:+site outage, $outage (synced so far; the next pass resumes; ${{ steps.scrape.outputs.streak }} in a row)}"
+               how="${how:-${{ steps.scrape.outcome }}}" ;;
           esac
           echo "bills=$bills" >> "$GITHUB_OUTPUT"
           echo "### $STATE $CHAMBER: $how, $bills bills${invalid:+ ($invalid failed Open States validation; kept)}" >> "$GITHUB_STEP_SUMMARY"
